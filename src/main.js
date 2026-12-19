@@ -24,6 +24,8 @@ const ui = {
   setupArtist: $('setupArtist'), setupTierRow: $('setupTierRow'), setupTiers: $('setupTiers'),
   setupBack: $('setupBack'), setupStart: $('setupStart'),
   setSpeed: $('setSpeed'), setSpeedValue: $('setSpeedValue'), setEffects: $('setEffects'),
+  setParamEQ: $('setParamEQ'), setParamEQValue: $('setParamEQValue'),
+  setGater: $('setGater'), setGaterValue: $('setGaterValue'),
   setHitsounds: $('setHitsounds'), setHitsoundsValue: $('setHitsoundsValue'), setStats: $('setStats'), stats: $('stats'),
   setChartStats: $('setChartStats'), chartStats: $('chartStats'), setTapArrowSize: $('setTapArrowSize'), setFlickArrowSize: $('setFlickArrowSize'), setArrowOpacity: $('setArrowOpacity'),
   importer: $('importer'), importFile: $('importFile'), importError: $('importError'),
@@ -51,6 +53,8 @@ const PREF_DEFAULTS = {
   flickArrowSize: DEFAULTS.flickSize, // 1-4, the game's flick size slider
   arrowOpacity: DEFAULTS.tapAlpha, // 0-3, the game's alpha sliders (drawn at value / 3)
   hitEffects: true,
+  effectParamEQLevel: AUDIO_DEFAULTS.effectParamEQLevel,
+  effectGater: AUDIO_DEFAULTS.effectGater,
   hitsoundVolume: 50, // percent; 50 is the game's own mix
   showStats: false, // fps / draw-call readout, top right
   showChartStats: false, // distance / BPM / scroll-speed readout, top left
@@ -74,6 +78,8 @@ function loadPrefs() {
     flickArrowSize: num(saved.flickArrowSize, ...ARROR_SIZE_RANGE, 1, PREF_DEFAULTS.flickArrowSize),
     arrowOpacity: num(saved.arrowOpacity, ...ARROR_ALPHA_RANGE, 1, PREF_DEFAULTS.arrowOpacity),
     hitEffects: typeof saved.hitEffects === 'boolean' ? saved.hitEffects : PREF_DEFAULTS.hitEffects,
+    effectParamEQLevel: num(saved.effectParamEQLevel, 0, 10, 1, PREF_DEFAULTS.effectParamEQLevel),
+    effectGater: num(saved.effectGater, 0, 10, 1, PREF_DEFAULTS.effectGater),
     hitsoundVolume: num(saved.hitsoundVolume, 0, 100, 1, PREF_DEFAULTS.hitsoundVolume),
     showStats: typeof saved.showStats === 'boolean' ? saved.showStats : PREF_DEFAULTS.showStats,
     showChartStats: typeof saved.showChartStats === 'boolean' ? saved.showChartStats : PREF_DEFAULTS.showChartStats,
@@ -140,7 +146,9 @@ async function main() {
     clearEffects();
     playfield.setNoteSpeed(prefs.scrollSpeed * 2);
     playfield.seek(player.position * 1000);
-    player.prepare(chart, AUDIO_DEFAULTS);
+    player.prepare(chart, {
+      ...AUDIO_DEFAULTS, effectGater: prefs.effectGater, effectParamEQLevel: prefs.effectParamEQLevel,
+    });
     hud.setSong({
       title: bundle.title,
       artist: bundle.artist,
@@ -468,6 +476,10 @@ async function main() {
     ui.setTapArrowSize.querySelector(`input[value="${prefs.tapArrowSize}"]`).checked = true;
     ui.setFlickArrowSize.querySelector(`input[value="${prefs.flickArrowSize}"]`).checked = true;
     ui.setArrowOpacity.querySelector(`input[value="${prefs.arrowOpacity}"]`).checked = true;
+    ui.setParamEQ.value = String(prefs.effectParamEQLevel);
+    ui.setParamEQValue.textContent = String(prefs.effectParamEQLevel);
+    ui.setGater.value = String(prefs.effectGater);
+    ui.setGaterValue.textContent = String(prefs.effectGater);
     ui.setHitsounds.value = String(prefs.hitsoundVolume);
     ui.setHitsoundsValue.textContent = `${prefs.hitsoundVolume}%`;
     ui.setStats.checked = prefs.showStats;
@@ -481,6 +493,26 @@ async function main() {
   ui.setFlickArrowSize.addEventListener('change', (e) => { prefs.flickArrowSize = Number(e.target.value); applyPrefs(); });
   ui.setArrowOpacity.addEventListener('change', (e) => { prefs.arrowOpacity = Number(e.target.value); applyPrefs(); });
   ui.setEffects.addEventListener('change', () => { prefs.hitEffects = ui.setEffects.checked; applyPrefs(); });
+  // Coalesce slider events without interrupting the two playing sources.
+  let effectTimer;
+  function queueAudioUpdate() {
+    clearTimeout(effectTimer);
+    effectTimer = setTimeout(() => {
+      if (bundle) player.setEffectLevels(playfield.chart, prefs.effectParamEQLevel, prefs.effectGater);
+    }, 60);
+  }
+  ui.setParamEQ.addEventListener('input', () => {
+    prefs.effectParamEQLevel = ui.setParamEQ.valueAsNumber;
+    ui.setParamEQValue.textContent = ui.setParamEQ.value;
+    savePrefs(prefs);
+    queueAudioUpdate();
+  });
+  ui.setGater.addEventListener('input', () => {
+    prefs.effectGater = ui.setGater.valueAsNumber;
+    ui.setGaterValue.textContent = ui.setGater.value;
+    savePrefs(prefs);
+    queueAudioUpdate();
+  });
   ui.setHitsounds.addEventListener('input', () => { prefs.hitsoundVolume = parseInt(ui.setHitsounds.value, 10); applyPrefs(); });
   ui.setStats.addEventListener('change', () => { prefs.showStats = ui.setStats.checked; applyPrefs(); });
   ui.setChartStats.addEventListener('change', () => { prefs.showChartStats = ui.setChartStats.checked; applyPrefs(); });
@@ -668,8 +700,7 @@ async function main() {
     }
     prevSongMs = songMs;
     hud.update(songMs, dt, player.position / duration);
-    renderer.setSpectrum(spectrum.update(player.music, player.hitsoundsEnabled ? player.fx : null,
-      player.playing ? player.position : null, dt, player.musicGain.gain.value));
+    renderer.setSpectrum(spectrum.update(player.playing ? player.spectrumAnalyser : null, dt));
     // Effects run on game time: frozen while paused, like the rest of the scene.
     const effectDt = player.playing ? dt : 0;
     hitEffects.update(effectDt);

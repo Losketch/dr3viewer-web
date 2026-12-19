@@ -61,6 +61,8 @@ class Node {
 class Context {
   constructor() { this.sampleRate = 48000; this.currentTime = 1; this.destination = new Node(this); }
   createGain() { return new Node(this); }
+  createChannelSplitter() { return new Node(this); }
+  createAnalyser() { return new Node(this); }
   createBiquadFilter() { return new Node(this); }
 }
 
@@ -114,4 +116,30 @@ test('ParamEQ and both pass filters share the same lead while EQ smooths at 60 H
   near(sampleFilterLane(c.lowpass, .99), 22000);
   near(sampleFilterLane(c.highpass, 1), 669);
   near(sampleFilterLane(c.lowpass, 1), 669);
+});
+
+test('slider updates use the source clock without restarting playback', () => {
+  const player = Object.create(SongPlayer.prototype);
+  const chart = { notes: [] };
+  const calls = [];
+  Object.assign(player, {
+    playing: true, ctx: { currentTime: 12 }, sourceStart: 10, startedAt: 7,
+    filterLevel: 8, gaterLevel: 8, filterLeadMs: 50, filterLowpassSlope: 12,
+    prepareFilters(_, level, lead, slope) {
+      assert.equal(lead, 50);
+      assert.equal(slope, 12);
+      this.filterLevel = level;
+    },
+    prepareGater(_, level) { this.gaterLevel = level; },
+    scheduleFilters(from, when) { calls.push(['eq', from, when]); },
+    scheduleGater(from, when) { calls.push(['gater', from, when]); },
+  });
+  player.setEffectLevels(chart, 0, 8);
+  player.ctx.currentTime = 9.99;
+  player.setEffectLevels(chart, 0, 10);
+  player.playing = false;
+  player.setEffectLevels(chart, 8, 0);
+  assert.deepEqual(calls, [['eq', 5, 12], ['gater', 3, 10]]);
+  assert.equal(player.filterLevel, 8);
+  assert.equal(player.gaterLevel, 0);
 });

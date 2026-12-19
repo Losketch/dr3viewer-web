@@ -1,5 +1,6 @@
 import { isFlick, NoteKind } from './chart.js';
 import { AudioEffectRack } from './audio-effects.js';
+import { FFT_SIZE } from './spectrum.js';
 import { buildDR3FilterCurves, scheduleDR3FilterCurves, DEFAULT_FILTER_LEAD_MS } from './audio-filters.js';
 
 // GlobalSetting defaults
@@ -14,6 +15,15 @@ export class SongPlayer {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
     this.masterGain = this.ctx.createGain();
     this.masterGain.connect(this.ctx.destination);
+
+    // Observe the final mix without inserting anything into the audible path.
+    // Unity AudioListener.GetSpectrumData uses channel 0, not a stereo average.
+    this.spectrumSplitter = this.ctx.createChannelSplitter(2);
+    this.spectrumAnalyser = this.ctx.createAnalyser();
+    this.spectrumAnalyser.fftSize = FFT_SIZE;
+    this.masterGain.connect(this.spectrumSplitter);
+    this.spectrumSplitter.connect(this.spectrumAnalyser, 0);
+    // AnalyserNode works with its output unconnected; no duplicate audio route.
 
     // Gater applies to music before mixing in hitsounds.
     this.musicGain = this.ctx.createGain(); // volumeScale
@@ -212,6 +222,9 @@ export class SongPlayer {
   }
 
   prepareFilters(chart, level, leadMs, slope) {
+    this.filterLevel = level;
+    this.filterLeadMs = leadMs;
+    this.filterLowpassSlope = slope;
     this.filterCurves = buildDR3FilterCurves(chart, this.duration, level, leadMs);
     this.configureFilters(this.filterCurves.enabled, slope);
   }
@@ -231,6 +244,21 @@ export class SongPlayer {
       when,
       Math.max(0, this.duration - from),
     );
+  }
+
+  setEffectLevels(chart, eq, gater) {
+    const changeEQ = eq !== this.filterLevel;
+    const changeGater = gater !== this.gaterLevel;
+    if (changeEQ) this.prepareFilters(chart, eq, this.filterLeadMs, this.filterLowpassSlope);
+    if (changeGater) this.prepareGater(chart, gater);
+    if (!this.playing) return;
+
+    // Automation follows the source clock, including the 50 ms start delay.
+    // The UI position subtracts device latency and would replay earlier events.
+    const when = Math.max(this.sourceStart, this.ctx.currentTime);
+    const from = Math.max(0, when - this.startedAt);
+    if (changeGater) this.scheduleGater(from, when);
+    if (changeEQ) this.scheduleFilters(from, when);
   }
 
   get duration() {
@@ -255,6 +283,7 @@ export class SongPlayer {
     this.stopSources(); // nothing should be left over, but never let two pairs play at once
     const from = Math.min(this.pausedAt, this.duration);
     const when = this.ctx.currentTime + 0.05;
+    this.sourceStart = when;
     this.scheduleGater(from, when);
     this.scheduleFilters(from, when);
     const tracks = this.hitsoundsEnabled && this.fx ? [this.music, this.fx] : [this.music];
