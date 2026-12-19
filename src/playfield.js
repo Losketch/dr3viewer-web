@@ -1,3 +1,4 @@
+import { buildSpeedChanges } from './speed-change.js';
 import { AppearMode, isFlick, isTap, NoteKind } from './chart.js';
 
 const GD_MS = 100; // note_judge_range.json[0].G, the default judgement range
@@ -71,6 +72,7 @@ const judgePlace = {};
 export class Playfield {
   constructor(chart, settings = DEFAULTS) {
     this.chart = chart;
+    this.speedChanges = buildSpeedChanges(chart);
     this.settings = { ...settings };
     this.realNoteSpeed = settings.noteSpeed;
     this.lists = [chart.notes, chart.fakeNotes];
@@ -144,12 +146,13 @@ export class Playfield {
     return count ? sum / count : null;
   }
 
-  update(nowMs, dt) {
+  update(nowMs, dt, effectDt = dt) {
     const backwards = nowMs < this.now - 1;
     if (backwards) {
       this.seek(nowMs);
       return;
     }
+    const elapsed = nowMs - this.now;
     this.now = nowMs;
 
     // UpdateCentralJudgeLoop under autoplay: release whatever the clock has reached.
@@ -158,7 +161,12 @@ export class Playfield {
       if (nowMs < n.ms) continue;
       if (isTap(n.kind)) this.lightBeams(n.pos, n.pos + n.width, PJ_COLOR);
       // Judge(): the judgement sprite and hit effect appear at the note's x on the judge line.
-      if (this.onJudge) this.onJudge(n, this.place(n, judgePlace).x);
+      if (this.onJudge) {
+        // Sample L/R at the hit, even when SC changes within the frame.
+        const x = this.place(n, judgePlace, n.ms, n.dms).x;
+        const age = elapsed > 0 ? effectDt * Math.min(1, (nowMs - n.ms) / elapsed) : 0;
+        this.onJudge(n, x, age);
+      }
       this.active.splice(i, 1);
     }
 
@@ -224,18 +232,17 @@ export class Playfield {
   }
 
   /** TheNote.LateUpdate: where a live note (and its tail) is this frame. Writes into `out`. */
-  place(n, out) {
-    const now = this.now;
+  place(n, out, now = this.now, distance = this.distance) {
     const speed = this.realNoteSpeed;
     const nsc = n.drawNsc;
     let z;
     let pz;
     if (nsc.multi) {
       z = n.maxtime > now ? 300 : 0.01 * (n.ms - n.acNSC.evaluate(now)) * speed;
-      pz = 0.01 * (n.parent_dms - this.distance); // the original omits the speed factor here
+      pz = 0.01 * (n.parent_dms - distance); // the original omits the speed factor here
     } else {
-      z = 0.01 * (n.dms - this.distance) * nsc.value * speed;
-      pz = 0.01 * (n.parent_dms - this.distance) * speed;
+      z = 0.01 * (n.dms - distance) * nsc.value * speed;
+      pz = 0.01 * (n.parent_dms - distance) * speed;
     }
     const center = n.center - 8;
     out.x = n.mode === AppearMode.Left ? center - z * 0.2 : n.mode === AppearMode.Right ? center + z * 0.2 : center;

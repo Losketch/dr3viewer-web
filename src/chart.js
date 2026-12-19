@@ -1,4 +1,4 @@
-import { LinearCurve, SmoothCurve } from './curve.js';
+import { LinearCurve, SmoothCurve, makeNscCurve } from './curve.js';
 
 const f = Math.fround;
 
@@ -243,7 +243,7 @@ export function prepareChart(chart) {
     n.nscSpawnLeadTime = 10000;
     if (n.mode !== AppearMode.Jump && n.nsc.multi && n.nsc.data.length) {
       let first = n.ms;
-      for (const d of n.nsc.data) first = Math.min(first, T(n.time - d.realValue));
+      for (const d of n.nsc.data) first = Math.min(first, T(f(n.time - d.realValue)));
       n.nscSpawnLeadTime = Math.max(10000, n.ms - first);
     }
   }
@@ -260,11 +260,12 @@ export function prepareChart(chart) {
     if (n.mode === AppearMode.Jump) nsc = parseNsc(JUMP_NSC);
     n.drawNsc = nsc;
     if (nsc.multi) {
+      // Unity subtracts chart coordinates as floats before converting to ms.
       const keys = nsc.data
-        .map((d) => [T(n.time - d.realValue), T(n.time - d.value)])
-        .sort((a, b) => a[0] - b[0]);
+        .map((d) => [T(f(n.time - d.realValue)), T(f(n.time - d.value))]);
+      // Motion starts at the first authored key, regardless of chronological order.
       n.maxtime = keys[0][0];
-      n.acNSC = new LinearCurve(keys);
+      n.acNSC = makeNscCurve(keys);
     }
   }
 

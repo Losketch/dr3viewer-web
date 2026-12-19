@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { speedChangeAlpha } from './speed-change.js';
 import { loadImage } from './ui-canvas.js';
 
 const MIRROR = new THREE.Matrix4().makeScale(1, 1, -1);
@@ -329,6 +330,22 @@ export class SceneRenderer {
     this.backdrop.matrixAutoUpdate = false; // scale is set in resize()
     this.bgScene.add(this.backdrop);
 
+    // BackgroundCanvas uses two sprite-less images, sized like the nebula.
+    // The renderer outputs linear RGB directly, so use the raw RGB bytes.
+    const overlay = (name, r, g, b) => {
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(r / 255, g / 255, b / 255),
+        transparent: true, opacity: 0, depthTest: false, depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(bgGeo, material);
+      mesh.name = name;
+      this.backdrop.add(mesh);
+      return mesh;
+    };
+    this.speedOpacity = { down: 0, up: 0 };
+    this.speedDown = overlay('ImageSpeedDown', 127, 160, 255);
+    this.speedUp = overlay('ImageSpeedUp', 255, 160, 127);
+
     // --- mesh pass (layer 9) ---
     const [bw, bh] = size('background');
     // BackGround2 (y -0.3, faint) is slightly further from the camera than BackGround, so first.
@@ -481,6 +498,11 @@ export class SceneRenderer {
     this.updateBeams(playfield);
     this.fillNotes(playfield);
     this.fillSpectrum();
+    const { down, up } = speedChangeAlpha(playfield.speedChanges, playfield.now, this.speedOpacity);
+    this.speedDown.visible = down > 0;
+    this.speedUp.visible = up > 0;
+    this.speedDown.material.opacity = down;
+    this.speedUp.material.opacity = up;
 
     const gl = this.gl;
     gl.info.reset();
@@ -510,10 +532,13 @@ export class SceneRenderer {
     const active = playfield.active;
     for (let i = 0; i < active.length; i++) {
       const n = active[i];
+      // A pending NSC has no drawable geometry before its first key.
+      if (!n.tail && n.drawNsc?.multi && playfield.now < n.maxtime) continue;
       const t = playfield.place(n, places[i] ?? (places[i] = {}));
 
-      // Tail ribbon (MeshDrawer.AddQue), drawn unless it is entirely behind the judge line.
-      if (n.tail && n.tailMaterial >= 0 && !(t.z <= 0 && t.pz <= 0)) {
+      // SC stops and reversals can leave a live ribbon behind z=0.
+      // The camera frustum, not the judgement line, clips its geometry.
+      if (n.tail && n.tailMaterial >= 0) {
         const pp = n.parent_pos - 8;
         const p = n.pos - 8;
         const pr = pp + n.parent_width;

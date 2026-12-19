@@ -120,9 +120,9 @@ async function main() {
   log.finish();
   // Judge() under autoplay: every note is a PERFECT-J, so it shows the PERFECT-J sprite (no
   // FAST/SLOW) and spawns the hit effect for its kind, fake notes included.
-  const onJudge = (note, x) => {
-    judgeSprites.spawn('perfectJ', x);
-    hitEffects.spawn(note.kind, x, note.width);
+  const onJudge = (note, x, age) => {
+    judgeSprites.spawn('perfectJ', x, age);
+    hitEffects.spawn(note.kind, x, note.width, age);
   };
   const clearEffects = () => { hitEffects.clear(); judgeSprites.clear(); };
   const spectrum = new Spectrum(player.ctx.sampleRate);
@@ -692,19 +692,19 @@ async function main() {
     const t0 = performance.now();
     const duration = player.duration || 1;
     const songMs = player.position * 1000;
-    if (songMs > prevSongMs + MAX_STEP_MS) {
-      clearEffects();
-      playfield.seek(songMs);
-    } else {
-      playfield.update(songMs, dt);
-    }
-    prevSongMs = songMs;
-    hud.update(songMs, dt, player.position / duration);
-    renderer.setSpectrum(spectrum.update(player.playing ? player.spectrumAnalyser : null, dt));
     // Effects run on game time: frozen while paused, like the rest of the scene.
     const effectDt = player.playing ? dt : 0;
     hitEffects.update(effectDt);
     judgeSprites.update(effectDt);
+    if (songMs > prevSongMs + MAX_STEP_MS) {
+      clearEffects();
+      playfield.seek(songMs);
+    } else {
+      playfield.update(songMs, dt, effectDt);
+    }
+    prevSongMs = songMs;
+    hud.update(songMs, dt, player.position / duration);
+    renderer.setSpectrum(spectrum.update(player.playing ? player.spectrumAnalyser : null, dt));
     renderer.drawFrame(playfield, (camera) => {
       hitEffects.draw(camera);
       judgeSprites.draw();

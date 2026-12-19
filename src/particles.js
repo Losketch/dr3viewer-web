@@ -388,9 +388,9 @@ export class HitEffects {
           blendSrc: THREE.SrcAlphaFactor,
           blendDst: mat.blend === 'additive' ? THREE.OneFactor : THREE.OneMinusSrcAlphaFactor,
         });
-        // Same sorting order (0) as the HUD canvases and judge lines; drawn after them since the
-        // hit sits at the judge line, closest to the camera. A negative sorting fudge draws later.
-        const batch = new QuadBatch(material, 0.95 - s.renderer.sortingFudge * 0.01);
+        // SpawnHitEffect raises particle renderers to at least order 8.
+        const fudge = Math.max(-0.49, Math.min(0.49, s.renderer.sortingFudge * 0.01));
+        const batch = new QuadBatch(material, 8.5 - fudge);
         this.batches.set(mat.name, batch);
         this.root.add(batch.mesh);
       }
@@ -399,7 +399,7 @@ export class HitEffects {
   }
 
   /** SpawnHitEffect + Judge: the prefab for this kind at (x, 0, 0), scaled by width * 0.2 + 2. */
-  spawn(kind, x, width) {
+  spawn(kind, x, width, age = 0) {
     if (!this.enabled) return;
     const prefab = this.prefabs.get(this.byKind[kind]);
     if (!prefab) return;
@@ -413,6 +413,8 @@ export class HitEffects {
       const origin = [x + def.position[0] * scale, def.position[1] * scale, def.position[2] * scale];
       instances.push(new SystemInstance(def, origin, s));
     }
+    // Existing effects have already advanced. Fire time-zero bursts immediately.
+    for (const system of instances) system.update(age, systems);
     this.effects.push({ systems: instances, prefab });
   }
 
@@ -585,15 +587,15 @@ export class JudgeSprites {
       tex.magFilter = THREE.LinearFilter;
       tex.needsUpdate = true;
       const material = new THREE.MeshBasicMaterial({ map: tex, vertexColors: true, transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
-      // SpriteRenderer.sortingOrder 3: with the taps, after every hit effect.
+      // SpriteRenderer.sortingOrder 3: above taps and below hit particles.
       const batch = new QuadBatch(material, judge.sortingOrder + 0.2);
       this.root.add(batch.mesh);
       this.kinds.set(name, { meta, batch });
     }
   }
 
-  spawn(kind, x) {
-    this.items.push({ kind, x, t: 0 });
+  spawn(kind, x, age = 0) {
+    this.items.push({ kind, x, t: age });
   }
 
   clear() {
