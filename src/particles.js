@@ -149,6 +149,7 @@ class SystemInstance {
         velocity: [wd.x * speed, wd.y * speed, wd.z * speed],
         age: 0,
         lifetime: Math.max(0.0001, evalCurve(m.lifetime, nt, Math.random())),
+        startSizeY: m.size3D ? evalCurve(m.sizeY, nt, Math.random()) * this.scale : null,
         startSize: evalCurve(m.size, nt, Math.random()) * this.scale,
         rotation: flip * evalCurve(m.rotation, nt, Math.random()) + this.inheritRotation,
         flip,
@@ -162,7 +163,7 @@ class SystemInstance {
       for (const se of def.subEmitters) {
         if (se.type !== 0) continue; // birth only; the prefabs use nothing else
         const subDef = systems[se.system];
-        if (!subDef) continue;
+        if (!subDef || subDef.active === false) continue;
         const inheritRot = se.properties & 4 ? p.rotation : 0;
         this.children.push(new SystemInstance(subDef, p.position, subDef.scale[0], p, inheritRot));
       }
@@ -407,7 +408,7 @@ export class HitEffects {
     const systems = prefab.systems;
     const instances = [];
     for (const def of systems) {
-      if (def.isSubEmitter) continue; // sub-emitters only run from their parent's particles
+      if (def.active === false || def.isSubEmitter) continue; // sub-emitters only run from their parent's particles
       // The root carries the spawn scale; children (Local scaling mode) only their own.
       const s = def.root ? scale * def.scale[0] : def.scale[0];
       const origin = [x + def.position[0] * scale, def.position[1] * scale, def.position[2] * scale];
@@ -466,8 +467,9 @@ export class HitEffects {
         const a = p.age / p.lifetime;
         // Size over lifetime. With "separate axes" the width follows the X curve and the height
         // the Y curve (the flick effects' line is drawn this way); otherwise one curve for both.
-        let sizeX = p.startSize * (sol ? evalCurve(sol.curve, a, p.rSize) : 1);
-        let sizeY = sol && sol.separateAxes ? p.startSize * evalCurve(sol.y, a, p.rSize) : sizeX;
+        const factor = sol ? evalCurve(sol.curve, a, p.rSize) : 1;
+        let sizeX = p.startSize * factor;
+        let sizeY = (p.startSizeY ?? p.startSize) * (sol?.separateAxes ? evalCurve(sol.y, a, p.rSize) : factor);
         // Renderer min/max particle size: a fraction of the viewport height at this distance,
         // applied to the particle's larger side so its proportions are kept.
         const px = p.position[0];
@@ -481,7 +483,8 @@ export class HitEffects {
         const viewH = 2 * depth * tanHalf;
         const largest = Math.max(Math.abs(sizeX), Math.abs(sizeY));
         if (largest <= 0) continue;
-        const clamped = Math.max(r.minSize * viewH, Math.min(largest, r.maxSize * viewH));
+        const maxSize = r.maxSize * Math.SQRT2;
+        const clamped = Math.max(r.minSize * viewH, Math.min(largest, maxSize * viewH));
         sizeX *= clamped / largest;
         sizeY *= clamped / largest;
         const size = sizeX;
