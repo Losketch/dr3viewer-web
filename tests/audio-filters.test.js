@@ -100,7 +100,7 @@ test('schedules discrete edges and cancels prior schedules on seek', () => {
 });
 
 test('ParamEQ includes a 5 ms guide between control ticks without pre-echo', () => {
-  const c = buildDR3FilterCurves({ notes: [guide(6, 1102, 1107, .5)] }, 2);
+  const c = buildDR3FilterCurves({ notes: [guide(6, 1102, 1107, .5)] }, 2, 8);
   near(sampleFilterLane(c.gainDb, 1.002), 0);
   const peak = sampleFilterLane(c.gainDb, 1.007);
   near(peak, 40 * Math.log10(1 + 1.2 * (1 - (2 / 3) ** .3)));

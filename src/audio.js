@@ -10,6 +10,55 @@ const isMultiTap = (k) => k >= NoteKind.MULTI_TAP_2 && k <= NoteKind.MULTI_TAP_4
 const isSlideSound = (k) => k === NoteKind.SLIDE_START || k === NoteKind.SLIDE_END || k === NoteKind.BOOM || k === NoteKind.BOOM_END;
 const isHold = (k) => k === NoteKind.HOLD_START || k === NoteKind.HOLD_END;
 
+function addSound(dst, src, start, frames, gain) {
+  const from = Math.max(0, -start);
+  const end = Math.min(src[0].length, frames - start);
+  const [left, right] = src;
+  const [dstL, dstR] = dst;
+  for (let i = from; i < end; i++) {
+    dstL[start + i] += left[i] * gain;
+    dstR[start + i] += right[i] * gain;
+  }
+}
+
+// Dense runs often repeat the same sample offsets. Reuse their mix without
+// quantizing hit times or dropping distinct hits.
+function mixHits(dst, src, starts, frames, gain) {
+  const group = 8;
+  const minHits = 4096;
+  const cacheBytes = 8 * 1024 * 1024;
+  const length = src[0].length;
+  const cache = new Map();
+  const maxSpan = length / 2;
+  const entryBytes = (length + maxSpan) * src.length * Float32Array.BYTES_PER_ELEMENT;
+  const cacheLimit = Math.min(64, Math.floor(cacheBytes / entryBytes));
+  if (!cacheLimit || starts.length < minHits) {
+    for (const start of starts) addSound(dst, src, start, frames, gain);
+    return;
+  }
+  for (let i = 0; i < starts.length;) {
+    const start = starts[i];
+    const span = i + group <= starts.length ? starts[i + group - 1] - start : Infinity;
+    if (span >= maxSpan) {
+      addSound(dst, src, start, frames, gain);
+      i++;
+      continue;
+    }
+
+    const offsets = starts.slice(i, i + group).map(x => x - start);
+    const key = offsets.join(',');
+    let mix = cache.get(key);
+    if (!mix) {
+      mix = [new Float32Array(length + span), new Float32Array(length + span)];
+      for (const offset of offsets) addSound(mix, src, offset, length + span, gain);
+      if (cache.size === cacheLimit) cache.delete(cache.keys().next().value);
+      cache.set(key, mix);
+    }
+    addSound(dst, mix, start, frames, 1);
+    i += group;
+  }
+}
+
 export class SongPlayer {
   constructor() {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
@@ -116,25 +165,15 @@ export class SongPlayer {
     const extra = Math.max(this.se.hit.length, this.se.flick.length);
     const fx = [new Float32Array(frames + extra), new Float32Array(frames + extra)];
     const gain = 0.5 * ((options.effectTap + 3) / 10);
-    const written = { hit: new Set(), flick: new Set() };
-    const write = (key, se, n) => {
-      const start = frameAt(n.ms);
-      if (written[key].has(start)) return; // the overlapping check: one copy per position
-      written[key].add(start);
-      for (let c = 0; c < 2; c++) {
-        const dst = fx[c];
-        const src = se[c];
-        for (let i = 0; i < src.length && start + i < frames; i++) {
-          if (start + i >= 0) dst[start + i] += src[i] * gain;
-        }
-      }
-    };
     if (options.effectTap >= 1) {
+      const hits = new Set(), flicks = new Set();
       for (const n of chart.notes) {
         const k = n.kind;
-        if (k === NoteKind.TAP || k === NoteKind.ExTAP || isMultiTap(k) || isSlideSound(k) || isHold(k)) write('hit', hit, n);
-        if (isFlick(k) || k === NoteKind.FLICK) write('flick', flick, n);
+        if (k === NoteKind.TAP || k === NoteKind.ExTAP || isMultiTap(k) || isSlideSound(k) || isHold(k)) hits.add(frameAt(n.ms));
+        if (isFlick(k) || k === NoteKind.FLICK) flicks.add(frameAt(n.ms));
       }
+      mixHits(fx, hit, [...hits].sort((a, b) => a - b), frames, gain);
+      mixHits(fx, flick, [...flicks].sort((a, b) => a - b), frames, gain);
     }
     this.fx = ctx.createBuffer(channels, frames + extra, rate);
     this.fx.copyToChannel(fx[0], 0);

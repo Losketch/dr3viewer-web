@@ -25,6 +25,7 @@ const ui = {
   setupArtist: $('setupArtist'), setupTierRow: $('setupTierRow'), setupTiers: $('setupTiers'),
   setupBack: $('setupBack'), setupStart: $('setupStart'),
   setSpeed: $('setSpeed'), setSpeedValue: $('setSpeedValue'), setEffects: $('setEffects'),
+  mergeEffects: $('mergeEffects'),
   setParamEQ: $('setParamEQ'), setParamEQValue: $('setParamEQValue'),
   setGater: $('setGater'), setGaterValue: $('setGaterValue'),
   setHitsounds: $('setHitsounds'), setHitsoundsValue: $('setHitsoundsValue'), setStats: $('setStats'), stats: $('stats'),
@@ -56,6 +57,7 @@ const PREF_DEFAULTS = {
   flickArrowSize: DEFAULTS.flickSize, // 1-4, the game's flick size slider
   arrowOpacity: DEFAULTS.tapAlpha, // 0-3, the game's alpha sliders (drawn at value / 3)
   hitEffects: true,
+  mergeEffects: false,
   effectParamEQLevel: AUDIO_DEFAULTS.effectParamEQLevel,
   effectGater: AUDIO_DEFAULTS.effectGater,
   hitsoundVolume: 50, // percent; 50 is the game's own mix
@@ -80,6 +82,7 @@ function loadPrefs() {
     tapArrowSize: num(saved.tapArrowSize, ...ARROR_SIZE_RANGE, 1, PREF_DEFAULTS.tapArrowSize),
     flickArrowSize: num(saved.flickArrowSize, ...ARROR_SIZE_RANGE, 1, PREF_DEFAULTS.flickArrowSize),
     arrowOpacity: num(saved.arrowOpacity, ...ARROR_ALPHA_RANGE, 1, PREF_DEFAULTS.arrowOpacity),
+    mergeEffects: typeof saved.mergeEffects === 'boolean' ? saved.mergeEffects : PREF_DEFAULTS.mergeEffects,
     hitEffects: typeof saved.hitEffects === 'boolean' ? saved.hitEffects : PREF_DEFAULTS.hitEffects,
     effectParamEQLevel: num(saved.effectParamEQLevel, 0, 10, 1, PREF_DEFAULTS.effectParamEQLevel),
     effectGater: num(saved.effectGater, 0, 10, 1, PREF_DEFAULTS.effectGater),
@@ -123,11 +126,12 @@ async function main() {
   ]);
   await log.step('Uploading textures and compiling shaders', renderer.warmUp());
   log.finish();
+  const inView = renderer.inView.bind(renderer);
   // Judge() under autoplay: every note is a PERFECT-J, so it shows the PERFECT-J sprite (no
   // FAST/SLOW) and spawns the hit effect for its kind, fake notes included.
   const onJudge = (note, x, age) => {
     judgeSprites.spawn('perfectJ', x, age);
-    hitEffects.spawn(note.kind, x, note.width, age);
+    hitEffects.enqueue(note.kind, x, note.width, age);
   };
   const clearEffects = () => { hitEffects.clear(); judgeSprites.clear(); };
   const spectrum = new Spectrum(player.ctx.sampleRate);
@@ -145,7 +149,8 @@ async function main() {
 
   function loadTier(id) {
     const entry = bundle.charts.find((c) => c.id === id);
-    const chart = prepareChart(parseChart(entry.text));
+    const chart = entry.prepared ?? prepareChart(parseChart(entry.text));
+    delete entry.prepared;
     playfield = new Playfield(chart, settings);
     playfield.onJudge = onJudge;
     clearEffects();
@@ -177,7 +182,9 @@ async function main() {
     next.charts = next.charts.filter((c) => {
       if (c.readable) return true; // already checked (the setup step, then opening the bundle)
       try {
-        prepareChart(parseChart(c.text));
+        const chart = prepareChart(parseChart(c.text));
+        // Reuse validation without retaining every difficulty in a multi-chart bundle.
+        if (next.charts.length === 1) c.prepared = chart;
         c.readable = true;
         return true;
       } catch (e) {
@@ -227,7 +234,7 @@ async function main() {
     player.seek(0);
     const chart = loadTier(tier);
     // Start paused just before the first note so the first frame is not empty.
-    const firstNote = chart.notes.length ? Math.min(...chart.notes.map((n) => n.ms)) : 0;
+    const firstNote = chart.notes.reduce((min, n) => Math.min(min, n.ms), chart.notes[0]?.ms ?? 0);
     const at = startAt ?? Math.max(0, firstNote / 1000 - 1.5);
     player.seek(at);
     playfield.seek(at * 1000);
@@ -481,6 +488,9 @@ async function main() {
     });
     // GlobalSetting.DisableHitEffect: the particles only; the PERFECT text stays.
     hitEffects.enabled = prefs.hitEffects;
+    hitEffects.mergeOverlaps = prefs.mergeEffects;
+    ui.mergeEffects.checked = prefs.mergeEffects;
+    ui.mergeEffects.disabled = !prefs.hitEffects;
     if (!prefs.hitEffects) hitEffects.clear();
     player.setHitsoundVolume(prefs.hitsoundVolume / 100);
     ui.setSpeed.value = String(prefs.scrollSpeed);
@@ -517,6 +527,7 @@ async function main() {
       applyPrefs();
     });
   }
+  ui.mergeEffects.addEventListener('change', () => { prefs.mergeEffects = ui.mergeEffects.checked; applyPrefs(); });
   ui.setEffects.addEventListener('change', () => { prefs.hitEffects = ui.setEffects.checked; applyPrefs(); });
   // Coalesce slider events without interrupting the two playing sources.
   let effectTimer;
@@ -731,8 +742,9 @@ async function main() {
     hud.update(songMs, dt, player.position / duration);
     renderer.setSpectrum(spectrum.update(player.playing ? player.spectrumAnalyser : null, dt));
     renderer.drawFrame(playfield, (camera) => {
-      hitEffects.draw(camera);
-      judgeSprites.draw();
+      hitEffects.flush(inView);
+      hitEffects.draw(camera, inView);
+      judgeSprites.draw(inView);
     });
     const seekValue = String(Math.round((player.position / duration) * 1000) || 0);
     // Only touch the slider when its value actually changes.

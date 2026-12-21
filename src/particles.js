@@ -116,7 +116,11 @@ class SystemInstance {
   }
 
   get alive() {
-    return this.emitting || this.particles.length > 0 || this.children.some((c) => c.alive);
+    if (this.particles.length || this.children.some(isAlive)) return true;
+    if (!this.emitting) return false;
+    const { rate, bursts } = this.def.emission;
+    if (rate.s !== 0 || rate.a !== 0) return true;
+    return bursts.some((b, i) => this.bursts[i] < Math.max(1, b.cycles));
   }
 
   emit(count, systems) {
@@ -342,11 +346,92 @@ function particleTexture(img) {
   return tex;
 }
 
+// A Hermite segment lies inside the hull of its four Bézier controls.
+// Key values alone miss overshoot between keys.
+function keyBound(keys) {
+  let bound = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const [time, value, incoming] = keys[i];
+    bound = Math.max(bound, Math.abs(value));
+    if (!i) continue;
+    const [prev, start, , outgoing] = keys[i - 1];
+    if (!Number.isFinite(incoming) || !Number.isFinite(outgoing)) continue;
+    const third = (time - prev) / 3;
+    bound = Math.max(bound, Math.abs(start + outgoing * third), Math.abs(value - incoming * third));
+  }
+  return bound;
+}
+
+function curveBound(c) {
+  if (!c) return 0;
+  switch (c.s) {
+    case 0: return Math.abs(c.a);
+    case 1: return Math.abs(c.a) * keyBound(c.max);
+    case 2: return Math.abs(c.a) * Math.max(keyBound(c.min), keyBound(c.max));
+    case 3: return Math.max(Math.abs(c.a), Math.abs(c.b));
+    default: return Infinity;
+  }
+}
+
+// Sub-emitters follow the parent particle but retain their own scale.
+function systemBounds(def, systems) {
+  const { main, renderer: r, shape, sizeOverLifetime: sol } = def;
+  const lifetime = Math.max(0.0001, curveBound(main.lifetime));
+  const speed = Math.max(curveBound(main.speed), curveBound(def.limitVelocity?.magnitude));
+  const origin = shape ? Math.hypot(...shape.position) + Math.abs(shape.radius) * Math.max(...shape.scale.map(Math.abs)) : 0;
+  const travel = origin + speed * lifetime / def.simulationSpeed;
+  const sx = curveBound(main.size) * (sol ? curveBound(sol.curve) : 1);
+  const sy = curveBound(main.size3D ? main.sizeY : main.size) *
+    (sol ? curveBound(sol.separateAxes ? sol.y : sol.curve) : 1);
+  let extent = 0;
+  if (r?.material) {
+    if (r.minSize > 0) return null; // Screen-relative minimum has no fixed world bound.
+    extent = r.mode === 1
+      ? Math.hypot(sx / 2, sx * Math.abs(r.lengthScale) + speed * Math.abs(r.velocityScale))
+      : Math.hypot(sx * (0.5 + Math.abs(r.pivot[0])), sy * (0.5 + Math.abs(r.pivot[1])));
+  }
+  if (def.looping || !(def.simulationSpeed > 0)) return null;
+  const scale = Math.abs(def.scale[0]);
+  let extra = 0, childTime = 0;
+  for (const link of def.subEmitters) {
+    const child = systems[link.system];
+    if (link.type !== 0 || !child || child.active === false) continue;
+    const bounds = systemBounds(child, systems);
+    if (!bounds) return null;
+    extra = Math.max(extra, bounds.radius);
+    childTime = Math.max(childTime, bounds.duration);
+  }
+  const radius = scale * (travel + extent) + extra;
+  const duration = (curveBound(def.startDelay) + def.duration + lifetime) / def.simulationSpeed + childTime;
+  return Number.isFinite(radius + duration) ? { radius, duration } : null;
+}
+
+function prefabBounds({ systems }) {
+  let fixed = 0, scaled = 0, duration = 0;
+  for (const def of systems) {
+    if (def.active === false || def.isSubEmitter) continue;
+    const b = systemBounds(def, systems);
+    if (!b) return null;
+    // Only root systems inherit the hit scale for motion and size.
+    scaled = Math.max(scaled, Math.hypot(...def.position) + (def.root ? b.radius : 0));
+    if (!def.root) fixed = Math.max(fixed, b.radius);
+    duration = Math.max(duration, b.duration);
+  }
+  return { fixed, scaled, duration };
+}
+
+const hitScale = width => width * 0.2 + 2;
+
 export class HitEffects {
   constructor(root) {
     this.root = root; // the renderer's mirrored main-pass group
-    this.effects = []; // { systems: SystemInstance[] }
+    this.effects = [];
     this.prefabs = new Map();
+    this.bounds = new WeakMap();
+    this.pending = [];
+    this.frame = {};
+    this.overlap = new Map();
+    this.mergeOverlaps = false;
     this.batches = new Map(); // material name -> QuadBatch
     this.enabled = true;
   }
@@ -399,12 +484,47 @@ export class HitEffects {
     this.byKind = manifest.effects.byKind;
   }
 
-  /** SpawnHitEffect + Judge: the prefab for this kind at (x, 0, 0), scaled by width * 0.2 + 2. */
-  spawn(kind, x, width, age = 0) {
+  // Queue until the current frame's camera has been applied.
+  enqueue(kind, x, width, age = 0) {
     if (!this.enabled) return;
     const prefab = this.prefabs.get(this.byKind[kind]);
     if (!prefab) return;
-    const scale = width * 0.2 + 2;
+    if (!this.bounds.has(prefab)) this.bounds.set(prefab, prefabBounds(prefab));
+    const bounds = this.bounds.get(prefab);
+    const radius = bounds ? bounds.fixed + bounds.scaled * Math.max(1, Math.abs(hitScale(width))) : Infinity;
+    const hit = { kind, x, width, age, radius, duration: bounds?.duration ?? Infinity, frame: this.frame, elapsed: age };
+    if (this.mergeOverlaps) {
+      // Only combine the same preset at nearly identical positions and sizes.
+      const key = prefab.name + ':' + Math.round(x * 256) + ':' + Math.round(width * 4);
+      const previous = this.overlap.get(key);
+      if (previous) {
+        if (width > previous.width) Object.assign(previous, hit);
+        return;
+      }
+      this.overlap.set(key, hit);
+    }
+    this.pending.push(hit);
+  }
+
+  flush(inView) {
+    this.overlap.clear();
+    let kept = 0;
+    for (const hit of this.pending) {
+      if (hit.elapsed > hit.duration) continue;
+      if (hit.radius !== Infinity && !inView(hit.x, 0, 0, hit.radius)) {
+        this.pending[kept++] = hit;
+        continue;
+      }
+      this.spawn(hit.kind, hit.x, hit.width, hit.age, hit);
+    }
+    this.pending.length = kept;
+  }
+
+  spawn(kind, x, width, age = 0, { frame, radius = Infinity } = {}) {
+    if (!this.enabled) return;
+    const prefab = this.prefabs.get(this.byKind[kind]);
+    if (!prefab) return;
+    const scale = hitScale(width);
     const systems = prefab.systems;
     const instances = [];
     for (const def of systems) {
@@ -416,15 +536,28 @@ export class HitEffects {
     }
     // Existing effects have already advanced. Fire time-zero bursts immediately.
     for (const system of instances) system.update(age, systems);
-    this.effects.push({ systems: instances, prefab });
+    // Replay missed steps on camera entry, including delayed bursts and children.
+    for (let step = frame; step?.next; step = step.next) {
+      for (const system of instances) system.update(step.dt, systems);
+    }
+    this.effects.push({ systems: instances, prefab, x, radius });
   }
 
   clear() {
     this.effects.length = 0;
+    this.pending.length = 0;
+    this.overlap.clear();
   }
 
   update(dt) {
     if (dt <= 0) return;
+    // Deferred hits share frame deltas until they enter the view or expire.
+    if (this.pending.length) {
+      this.frame.dt = dt;
+      this.frame.next = {};
+      this.frame = this.frame.next;
+      for (const hit of this.pending) hit.elapsed += dt;
+    }
     const effects = this.effects;
     let anyDone = false;
     for (let i = effects.length - 1; i >= 0; i--) {
@@ -440,11 +573,14 @@ export class HitEffects {
   }
 
   /** Builds this frame's quads. `cam` is the Unity-space camera (position + rotation matrix). */
-  draw(cam) {
+  draw(cam, inView) {
     for (const b of this.batches.values()) b.begin();
     if (this.effects.length) {
       const tanHalf = Math.tan((cam.fov * DEG) / 2);
-      for (const e of this.effects) for (const s of e.systems) this.drawSystem(s, cam, tanHalf);
+      for (const e of this.effects) {
+        if (inView && e.radius !== Infinity && !inView(e.x, 0, 0, e.radius)) continue;
+        for (const s of e.systems) this.drawSystem(s, cam, tanHalf);
+      }
     }
     for (const b of this.batches.values()) b.end();
   }
@@ -616,7 +752,7 @@ export class JudgeSprites {
     items.length = k;
   }
 
-  draw() {
+  draw(inView) {
     for (const { batch } of this.kinds.values()) batch.begin();
     for (const it of this.items) {
       const { meta, batch } = this.kinds.get(it.kind);
@@ -624,8 +760,10 @@ export class JudgeSprites {
       const h = meta.height / meta.ppu;
       const y = evalKeys(this.judge.posY, it.t) + this.judge.bigOffsetY;
       const alpha = evalKeys(this.judge.alpha, it.t);
+      if (alpha <= 0) continue;
       const x0 = it.x - w * meta.pivot[0];
       const y0 = y - h * meta.pivot[1];
+      if (inView && !inView(x0 + w / 2, y0 + h / 2, 0, Math.hypot(w, h) / 2)) continue;
       // Upright in the XY plane at z = 0, facing the camera like every unrotated sprite.
       const Q = QUAD;
       Q[0] = x0; Q[1] = y0; Q[2] = 0;

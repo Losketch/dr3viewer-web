@@ -68,6 +68,29 @@ function isCenterKind(k) {
     k === NoteKind.HPass_CENTER || k === NoteKind.LPass_CENTER || k === NoteKind.MOVER_CENTER;
 }
 
+// Adjacent IDs need not be chronological. Skip a block only when no note
+// can pass either the time or distance test, including during reversed SC.
+const BLOCK_SIZE = 256;
+function spawnLead(n) {
+  return n.nsc.multi || n.mode === AppearMode.Jump ? 10000 : 1000;
+}
+
+function spawnBlocks(list) {
+  const blocks = [];
+  for (let i = 0; i < list.length; i += BLOCK_SIZE) {
+    let earliest = Infinity, nearest = Infinity;
+    const end = Math.min(i + BLOCK_SIZE, list.length);
+    for (let j = i; j < end; j++) {
+      const n = list[j];
+      earliest = Math.min(earliest, n.ms - spawnLead(n));
+      if (n.tail) earliest = Math.min(earliest, n.parent_ms - REQUIRED_SPAWN_LEAD_MS);
+      nearest = n.nsc.value === 1 ? Math.min(nearest, n.tail ? n.parent_dms : n.dms) : -Infinity;
+    }
+    blocks.push({ earliest, nearest, end });
+  }
+  return blocks;
+}
+
 const judgePlace = {};
 
 export class Playfield {
@@ -80,6 +103,7 @@ export class Playfield {
     for (const list of this.lists) for (const n of list) decorate(n, this.settings);
     this.created = this.lists.map((l) => new Uint8Array(l.length));
     this.cursors = [0, 0];
+    this.blocks = this.lists.map(spawnBlocks);
     this.active = [];
     this.distance = 0;
     this.now = 0;
@@ -214,14 +238,20 @@ export class Playfield {
       const created = this.created[li];
       let cursor = this.cursors[li];
       for (let i = cursor; i < list.length; i++) {
+        if (i % BLOCK_SIZE === 0 && speed > 0) {
+          const block = this.blocks[li][i / BLOCK_SIZE];
+          if (nowMs < block.earliest && 0.01 * (block.nearest - distance) * speed >= NOTE_SPAWN_DISTANCE) {
+            i = block.end - 1;
+            continue;
+          }
+        }
         if (created[i]) continue;
         const n = list[i];
         const judgeWindowOpens = n.ms - GD_MS;
         const requiredBy = (n.tail ? Math.min(n.parent_ms, judgeWindowOpens) : judgeWindowOpens) - REQUIRED_SPAWN_LEAD_MS;
         const near = nowMs >= requiredBy ||
           0.01 * ((n.tail ? n.parent_dms : n.dms) - distance) * n.nsc.value * speed < NOTE_SPAWN_DISTANCE ||
-          n.ms - nowMs < 1000 ||
-          ((n.nsc.multi || n.mode === AppearMode.Jump) && n.ms - nowMs < 10000);
+          n.ms - nowMs < spawnLead(n);
         if (!near) continue;
         created[i] = 1;
         this.active.push(n);

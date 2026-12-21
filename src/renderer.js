@@ -193,6 +193,7 @@ export class SceneRenderer {
     this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.3, 120);
     this.camera.matrixAutoUpdate = false;
     this.cameraPos = [0, 0, 0];
+    this.viewSlope = Infinity;
     // Unity-space camera basis, for anything that has to face the camera (particles).
     this.cameraBasis = { position: this.cameraPos, right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], fov: this.camera.fov };
 
@@ -511,6 +512,15 @@ export class SceneRenderer {
     basis.up[0] = e[4]; basis.up[1] = e[5]; basis.up[2] = e[6];
     basis.forward[0] = e[8]; basis.forward[1] = e[9]; basis.forward[2] = e[10];
     basis.fov = this.camera.fov;
+    this.viewSlope = Math.tan(basis.fov * Math.PI / 360) * Math.hypot(1, this.camera.aspect);
+  }
+
+  inView(x, y, z, radius) {
+    const { position, forward } = this.cameraBasis;
+    const dx = x - position[0], dy = y - position[1], dz = z - position[2];
+    const depth = dx * forward[0] + dy * forward[1] + dz * forward[2];
+    const limit = (Math.max(0, depth) + radius) * this.viewSlope + radius;
+    return dx * dx + dy * dy + dz * dz - depth * depth <= limit * limit;
   }
 
   updateBeams(playfield) {
@@ -648,7 +658,9 @@ export class SceneRenderer {
         this.tailBatches[n.tailMaterial].add(P, TAIL_U, 0, 1, 1, 1, 1, 1);
       }
 
+      // Ribbons can cross the view even when both endpoints lie outside.
       const info = this.noteInfo[n.kind];
+      if (info && !n.arror && !this.inView(t.x, t.y, t.z, (Math.abs(n.width) + Math.abs(t.depth)) / 2)) continue;
       if (info) {
         const dx = t.x - cx, dy = t.y - cy, dz = t.z - cz;
         const s = take();
