@@ -1,6 +1,10 @@
+import { NOTE_SPAWN_DISTANCE } from './playfield.js';
 import * as THREE from 'three';
 import { speedChangeAlpha } from './speed-change.js';
 import { loadImage } from './ui-canvas.js';
+
+const TRACK_HALF_WIDTH = 8.25;
+const MEASURE_RENDER_DISTANCE = 110;
 
 const MIRROR = new THREE.Matrix4().makeScale(1, 1, -1);
 
@@ -271,6 +275,23 @@ export class SceneRenderer {
     this.noteBatchList = Object.values(this.noteBatches);
     for (const b of this.noteBatchList) this.mainRoot.add(b.mesh);
 
+    this.measureGeometry = new THREE.PlaneGeometry(1, 1);
+    this.measureMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.measureQuaternion = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    this.measureMatrix = new THREE.Matrix4();
+    this.measurePosition = new THREE.Vector3();
+    this.measureScale = new THREE.Vector3();
+    this.measureWidth = 0;
+    this.measureMesh = this.createMeasureMesh(1);
+    this.mainRoot.add(this.measureMesh);
+
     // Tail ribbons, one batch per tail material (MeshDrawer), in the mesh pass.
     this.tailBatches = [];
     for (const img of tails) {
@@ -348,9 +369,30 @@ export class SceneRenderer {
 
     // --- mesh pass (layer 9) ---
     const [bw, bh] = size('background');
-    // BackGround2 (y -0.3, faint) is slightly further from the camera than BackGround, so first.
-    this.meshRoot.add(this.flatSprite(tex.background, 0, -0.3, 16, bw * 6.25, bh * 6.25, [0, 0.19607843, 0.39215687, 0.078431375], 0));
-    this.meshRoot.add(this.flatSprite(tex.background, 0, -0.1, 16, bw * 6.25, bh * 6.25, [0, 0.19607843, 0.39215687, 0.78431374], 1));
+    // Both grid layers share a white alpha mask.
+    const gridColor = [0, 128 / 255, 1];
+    this.meshRoot.add(this.flatSprite(tex.background, 0, -0.3, 16, bw * 6.25, bh * 6.25, [...gridColor, 20 / 255], 0));
+    this.meshRoot.add(this.flatSprite(tex.background, 0, -0.1, 16, bw * 6.25, bh * 6.25, [...gridColor, 100 / 255], 1));
+
+    const w = TRACK_HALF_WIDTH;
+    const trackGeometry = new THREE.BufferGeometry();
+    trackGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -w, -0.2, -10,  w, -0.2, -10,
+      -w, -0.2, NOTE_SPAWN_DISTANCE,  w, -0.2, NOTE_SPAWN_DISTANCE,
+    ], 3));
+    trackGeometry.setIndex([0, 1, 2, 2, 1, 3]);
+    const trackBackground = new THREE.Mesh(trackGeometry, new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.1,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }));
+    trackBackground.renderOrder = 1.5;
+    trackBackground.frustumCulled = false;
+    this.meshRoot.add(trackBackground);
+
     // Judge beams: BeamGroup (z 5.5) children at local y 5 -> world z 10.5; sprite 1x10, scale (1,2).
     // All 16 in one mesh; their colours are rewritten only when a beam changes.
     const [beamW, beamH] = size('beam');
@@ -496,6 +538,7 @@ export class SceneRenderer {
     if (beforeRender) beforeRender(this.cameraBasis);
 
     this.updateBeams(playfield);
+    this.fillMeasureLines(playfield);
     this.fillNotes(playfield);
     this.fillSpectrum();
     const { down, up } = speedChangeAlpha(playfield.speedChanges, playfield.now, this.speedOpacity);
@@ -512,6 +555,55 @@ export class SceneRenderer {
     gl.render(this.meshScene, this.camera);
     gl.clearDepth();
     gl.render(this.mainScene, this.camera);
+  }
+
+  createMeasureMesh(capacity) {
+    const mesh = new THREE.InstancedMesh(this.measureGeometry, this.measureMaterial, capacity);
+    mesh.count = 0;
+    mesh.renderOrder = 0.5;
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  setMeasureLineStyle({ width, opacity }) {
+    this.measureWidth = width;
+    this.measureMaterial.opacity = opacity;
+    this.measureMesh.visible = width > 0 && opacity > 0;
+  }
+
+  fillMeasureLines(playfield) {
+    const lines = playfield.chart.measureLines;
+    if (!lines?.length || this.measureWidth <= 0 || this.measureMaterial.opacity <= 0) {
+      this.measureMesh.count = 0;
+      return;
+    }
+
+    if (lines.length > this.measureMesh.instanceMatrix.count) {
+      this.mainRoot.remove(this.measureMesh);
+      this.measureMesh.dispose();
+      this.measureMesh = this.createMeasureMesh(lines.length);
+      this.mainRoot.add(this.measureMesh);
+    }
+
+    let count = 0;
+    const { measureQuaternion, measureMatrix, measurePosition, measureScale } = this;
+
+    for (const line of lines) {
+      // SC stops and reversals make distance unreliable for expiry.
+      if (line.ms <= playfield.now) continue;
+
+      const z = 0.01 * (line.distance - playfield.distance) * playfield.realNoteSpeed;
+      if (Math.abs(z) > MEASURE_RENDER_DISTANCE) continue;
+
+      const halfThickness = (1 + z / 80) * this.measureWidth;
+      measurePosition.set(0, 0.01, z);
+      measureScale.set(16, halfThickness * 2, 1);
+      measureMatrix.compose(measurePosition, measureQuaternion, measureScale);
+      this.measureMesh.setMatrixAt(count++, measureMatrix);
+    }
+
+    this.measureMesh.count = count;
+    this.measureMesh.instanceMatrix.needsUpdate = true;
   }
 
   fillNotes(playfield) {

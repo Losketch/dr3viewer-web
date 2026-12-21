@@ -224,6 +224,23 @@ function linkParents(list) {
   }
 }
 
+// Integer chart times mark measure boundaries, even across BPM changes.
+function makeMeasureLines(notes, timeOf, scCurve) {
+  let first = Infinity;
+  let last = -Infinity;
+  for (const { time } of notes) {
+    first = Math.min(first, time);
+    last = Math.max(last, time);
+  }
+
+  const lines = [];
+  for (let measure = Math.floor(first); measure <= Math.ceil(last); measure++) {
+    const ms = timeOf(measure);
+    lines.push({ ms, distance: scCurve.evaluate(ms) });
+  }
+  return lines;
+}
+
 /**
  * GenerateAttributesOnPlay + the per-note setup TheNote.Ready does, so the renderer only has to
  * evaluate positions each frame.
@@ -235,6 +252,7 @@ export function prepareChart(chart) {
   chart.scCurve = scCurve;
 
   const all = [...chart.notes, ...chart.fakeNotes];
+  chart.measureLines = makeMeasureLines(all, T, scCurve);
   for (const n of all) {
     n.ms = T(n.time);
     n.dms = scCurve.evaluate(n.ms);

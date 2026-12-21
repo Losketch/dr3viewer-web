@@ -1,3 +1,4 @@
+import * as measure from './measure-settings.js';
 import { loadBundle, readBundle } from './bundle.js';
 import { parseChart, prepareChart } from './chart.js';
 import { ARROR_ALPHA_RANGE, ARROR_SIZE_RANGE, arrorStyle, DEFAULTS, Playfield } from './playfield.js';
@@ -28,6 +29,8 @@ const ui = {
   setGater: $('setGater'), setGaterValue: $('setGaterValue'),
   setHitsounds: $('setHitsounds'), setHitsoundsValue: $('setHitsoundsValue'), setStats: $('setStats'), stats: $('stats'),
   setChartStats: $('setChartStats'), chartStats: $('chartStats'), setTapArrowSize: $('setTapArrowSize'), setFlickArrowSize: $('setFlickArrowSize'), setArrowOpacity: $('setArrowOpacity'),
+  setMeasureWidth: $('setMeasureWidth'), setMeasureWidthValue: $('setMeasureWidthValue'),
+  setMeasureOpacity: $('setMeasureOpacity'), setMeasureOpacityValue: $('setMeasureOpacityValue'),
   importer: $('importer'), importFile: $('importFile'), importError: $('importError'),
   importStatus: $('importStatus'), importClose: $('importClose'),
 };
@@ -83,6 +86,8 @@ function loadPrefs() {
     hitsoundVolume: num(saved.hitsoundVolume, 0, 100, 1, PREF_DEFAULTS.hitsoundVolume),
     showStats: typeof saved.showStats === 'boolean' ? saved.showStats : PREF_DEFAULTS.showStats,
     showChartStats: typeof saved.showChartStats === 'boolean' ? saved.showChartStats : PREF_DEFAULTS.showChartStats,
+    measureWidthLevel: measure.thickness.load(saved.measureWidthLevel, saved.measureLineWidth),
+    measureOpacityLevel: measure.opacity.load(saved.measureOpacityLevel, saved.measureLineOpacity),
   };
 }
 
@@ -461,11 +466,19 @@ async function main() {
   });
 
   // --- settings popup ---
+  const measureControls = [
+    { input: ui.setMeasureWidth, output: ui.setMeasureWidthValue, scale: measure.thickness, key: 'measureWidthLevel' },
+    { input: ui.setMeasureOpacity, output: ui.setMeasureOpacityValue, scale: measure.opacity, key: 'measureOpacityLevel' },
+  ];
   const applyPrefs = () => {
     playfield.setNoteSpeed(prefs.scrollSpeed * 2); // the game's noteSpeed is twice the labelled speed
     const style = arrorStyle(prefs.tapArrowSize, prefs.flickArrowSize, prefs.arrowOpacity);
     Object.assign(settings, style); // for playfields made later (tier changes)
     playfield.setArrorStyle(style);
+    renderer.setMeasureLineStyle({
+      width: measure.thickness.value(prefs.measureWidthLevel),
+      opacity: measure.opacity.value(prefs.measureOpacityLevel),
+    });
     // GlobalSetting.DisableHitEffect: the particles only; the PERFECT text stays.
     hitEffects.enabled = prefs.hitEffects;
     if (!prefs.hitEffects) hitEffects.clear();
@@ -486,12 +499,24 @@ async function main() {
     ui.stats.hidden = !prefs.showStats;
     ui.setChartStats.checked = prefs.showChartStats;
     ui.chartStats.hidden = !prefs.showChartStats;
+    for (const { input, output, scale, key } of measureControls) {
+      input.value = String(prefs[key]);
+      output.textContent = scale.label(prefs[key]);
+      input.setAttribute('aria-valuetext', output.textContent);
+    }
     savePrefs(prefs);
   };
   ui.setSpeed.addEventListener('input', () => { prefs.scrollSpeed = parseFloat(ui.setSpeed.value); applyPrefs(); });
   ui.setTapArrowSize.addEventListener('change', (e) => { prefs.tapArrowSize = Number(e.target.value); applyPrefs(); });
   ui.setFlickArrowSize.addEventListener('change', (e) => { prefs.flickArrowSize = Number(e.target.value); applyPrefs(); });
   ui.setArrowOpacity.addEventListener('change', (e) => { prefs.arrowOpacity = Number(e.target.value); applyPrefs(); });
+  for (const { input, scale, key } of measureControls) {
+    input.max = String(scale.maxLevel);
+    input.addEventListener('input', () => {
+      prefs[key] = input.valueAsNumber;
+      applyPrefs();
+    });
+  }
   ui.setEffects.addEventListener('change', () => { prefs.hitEffects = ui.setEffects.checked; applyPrefs(); });
   // Coalesce slider events without interrupting the two playing sources.
   let effectTimer;

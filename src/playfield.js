@@ -2,6 +2,7 @@ import { buildSpeedChanges } from './speed-change.js';
 import { AppearMode, isFlick, isTap, NoteKind } from './chart.js';
 
 const GD_MS = 100; // note_judge_range.json[0].G, the default judgement range
+export const NOTE_SPAWN_DISTANCE = 150;
 const REQUIRED_SPAWN_LEAD_MS = 100;
 const PJ_COLOR = [1.0, 0.9, 0.1];
 
@@ -218,7 +219,7 @@ export class Playfield {
         const judgeWindowOpens = n.ms - GD_MS;
         const requiredBy = (n.tail ? Math.min(n.parent_ms, judgeWindowOpens) : judgeWindowOpens) - REQUIRED_SPAWN_LEAD_MS;
         const near = nowMs >= requiredBy ||
-          0.01 * ((n.tail ? n.parent_dms : n.dms) - distance) * n.nsc.value * speed < 150 ||
+          0.01 * ((n.tail ? n.parent_dms : n.dms) - distance) * n.nsc.value * speed < NOTE_SPAWN_DISTANCE ||
           n.ms - nowMs < 1000 ||
           ((n.nsc.multi || n.mode === AppearMode.Jump) && n.ms - nowMs < 10000);
         if (!near) continue;
